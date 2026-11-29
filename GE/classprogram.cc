@@ -20,6 +20,8 @@ using std::ofstream;
 #include <algorithm>
 #include <random>
 #include <numeric>
+#include <sstream>
+#include <stdexcept>
 
 // *******************************************************************
 #pragma GCC optimize("unroll-loops","omit-frame-pointer","inline", "unsafe-math-optimizations")
@@ -109,23 +111,68 @@ int ClassProgram::getDimension() const
 // PRINT CLASSIFIER
 // ============================================================
 
+// Fit rule scores on training data only, then resolve all matching rules.
+bool ClassProgram::competitivePredict(Matrix &x, Data &pred, vector<double> *scoresOut, int *defaultOut, size_t *fallbackOut)
+{
+    vector<double> best(x.size(), -1.0), scores(ruleCount(), 0.0);
+    vector<int> positives(nclass,0);
+    for(double y: trainy) { int c=findMapper(y); if(c>=0 && c<nclass) ++positives[c]; }
+    pred.assign(x.size(), vclass.back());
+    vector<unsigned char> trainCovered(trainx.size(),0);
+    const bool training = &x == &trainx;
+    for(int j=0;j<ruleCount();++j) {
+        if(!program->Parse(pstring[j])) return false;
+        int tp=0, covered=0;
+        vector<unsigned char> match(trainx.size(),0);
+        for(size_t i=0;i<trainx.size();++i) {
+            double v=program->Eval(trainx[i].data());
+            if(program->EvalError() || !std::isfinite(v)) return false;
+            if(fabs(v-1.0)<1e-5) { match[i]=1; trainCovered[i]=1; ++covered; if(findMapper(trainy[i])==j) ++tp; }
+        }
+        if(!covered) continue;
+        double score = (ruleMode=="competitive_f1" || ruleMode=="full_competitive_f1") ? 2.0*tp/(covered+positives[j]) : (tp+1.0)/(covered+2.0);
+        scores[j]=score;
+        for(size_t i=0;i<x.size();++i) {
+            bool hit;
+            if(training) hit=match[i];
+            else { double v=program->Eval(x[i].data()); if(program->EvalError() || !std::isfinite(v)) return false; hit=fabs(v-1.0)<1e-5; }
+            if(hit && score>best[i]) { best[i]=score; pred[i]=vclass[j]; }
+        }
+    }
+    int fallback=nclass-1;
+    if(fullCompetitive()) {
+        vector<int> uncovered(nclass,0);
+        for(size_t i=0;i<trainy.size();++i) if(!trainCovered[i]) {
+            int c=findMapper(trainy[i]); if(c>=0 && c<nclass) ++uncovered[c];
+        }
+        if(*std::max_element(uncovered.begin(),uncovered.end())==0) uncovered=positives;
+        fallback=static_cast<int>(std::max_element(uncovered.begin(),uncovered.end())-uncovered.begin());
+    }
+    size_t fallbackCount=0;
+    for(size_t i=0;i<x.size();++i) if(best[i]<0) { pred[i]=vclass[fallback]; ++fallbackCount; }
+    if(defaultOut) *defaultOut=fallback;
+    if(fallbackOut) *fallbackOut=fallbackCount;
+    if(scoresOut) *scoresOut=scores;
+    return true;
+}
+
 string ClassProgram::printF(vector<int> &genome)
 {
     string ret="";
-    if(nclass<=1) return "";
+    if(nclass<=1 || genome.size()<static_cast<size_t>(ruleCount())) return "";
 
-    if(pgenome.size()!=genome.size()/(nclass-1))
+    if(pgenome.size()!=genome.size()/ruleCount())
     {
-        pgenome.resize(genome.size()/(nclass-1));
+        pgenome.resize(genome.size()/ruleCount());
     }
 
     char str[100];
     extern int wrapping;
-    for(int i=0;i<nclass-1;i++)
+    for(int i=0;i<ruleCount();i++)
     {
-        for(int j=0;j<(int)genome.size()/(nclass-1);j++)
+        for(int j=0;j<(int)genome.size()/ruleCount();j++)
         {
-            pgenome[j]=genome[i*genome.size()/(nclass-1)+j];
+            pgenome[j]=genome[i*genome.size()/ruleCount()+j];
         }
         int redo=0;
         pstring[i]=
@@ -143,6 +190,16 @@ string ClassProgram::printF(vector<int> &genome)
         ret+="\nelse \n";
     }
 
+    if(ruleMode != "sequential") {
+        Data unused; Matrix empty; vector<double> scores; int fallback;
+        if(!competitivePredict(empty,unused,&scores,&fallback)) return "";
+        std::ostringstream os;
+        os.precision(17);
+        os << "MODE=" << ruleMode << "\n";
+        for(int j=0;j<ruleCount();++j) os << "RULE " << j << " SCORE=" << scores[j] << " IF " << pstring[j] << "\n";
+        os << "DEFAULT=" << fallback << "\n";
+        return os.str();
+    }
     sprintf(str,"%.2lf",vclass[nclass-1]);
     ret+="CLASS=";
     ret+=str;
@@ -169,7 +226,7 @@ void ClassProgram::getCodonTrace(vector<int> &genome,
         return;
     if(genome.empty())
         return;
-    const int numberOfRules =nclass-1;
+    const int numberOfRules =ruleCount();
 
     const int partSize =static_cast<int>(genome.size())/numberOfRules;
 
@@ -294,6 +351,7 @@ void ClassProgram::printPython(vector<int> &genome,std::string outname)
 
 void ClassProgram::printC(vector<int> &genome,std::string outname)
 {
+    if(ruleMode != "sequential") { throw std::runtime_error("Competitive C export not implemented"); }
     ofstream outprogram;
 
     std::string strprogram(
@@ -520,17 +578,55 @@ int ClassProgram::findMapper(double y)
 // TEST CLASS ERROR
 // ============================================================
 
+void ClassProgram::reportDiagnostics(vector<int> &genome)
+{
+    if(nclass<=1 || genome.size()<static_cast<size_t>(ruleCount())) return;
+    const string rules=printF(genome);
+    if(rules.empty()) { printf("DIAG_INVALID grammar\n"); return; }
+    int fallback=nclass-1;
+    if(fullCompetitive()) { Matrix empty; Data unused; if(!competitivePredict(empty,unused,nullptr,&fallback)) return; }
+    printf("DIAG_MODEL classes=%d length=%zu codons_per_rule=%zu default_label=%.10g\n",
+           nclass,genome.size(),genome.size()/ruleCount(),mapper[fallback]);
+    for(int j=0;j<ruleCount();++j) printf("DIAG_RULE index=%d label=%.10g expression=%s\n",j,mapper[j],pstring[j].c_str());
+    auto report=[&](Dataset *ds,const char *split) {
+        if(!ds) return;
+        Matrix x=ds->getAllXpoint(); Data y=ds->getAllYPoints();
+        if(y.empty()) return;
+        vector<int> pred(y.size(),nclass-1), covered(nclass,0), correct(nclass,0);
+        size_t fallbackCount=0;
+        if(ruleMode != "sequential") {
+            Data predictions;
+            if(!competitivePredict(x,predictions,nullptr,nullptr,&fallbackCount)) { printf("DIAG_INVALID competitive\n"); return; }
+            for(size_t i=0;i<y.size();++i) pred[i]=static_cast<int>(predictions[i]);
+        } else {
+        for(int j=0;j<nclass-1;++j) {
+            if(!program->Parse(pstring[j])) { printf("DIAG_INVALID split=%s parse\n",split); return; }
+            for(size_t i=0;i<y.size();++i) if(pred[i]==nclass-1) {
+                double v=program->Eval(x[i].data());
+                if(program->EvalError() || !std::isfinite(v)) { printf("DIAG_INVALID split=%s eval\n",split); return; }
+                if(fabs(v-1.0)<1e-5) pred[i]=j;
+            }
+        }
+        }
+        size_t errors=0;
+        for(size_t i=0;i<y.size();++i) { int j=pred[i]; ++covered[j]; if(findMapper(y[i])==j) ++correct[j]; else ++errors; }
+        printf("DIAG_SUMMARY split=%s error=%.10f default_percent=%.10f n=%zu\n",split,100.0*errors/y.size(),100.0*(ruleMode=="sequential" ? covered.back() : fallbackCount)/y.size(),y.size());
+        for(int j=0;j<nclass;++j) printf("DIAG_COVERAGE split=%s index=%d label=%.10g covered=%d correct=%d\n",split,j,mapper[j],covered[j],correct[j]);
+    };
+    report(trainSet,"train"); report(testSet,"test");
+}
+
 double ClassProgram::getClassError(vector<int> &genome)
 {
     Matrix testx =testSet->getAllXpoint();
     Data testy =testSet->getAllYPoints();
 
     double value=0.0;
-    if(nclass<=1)return 1e+8;
+    if(nclass<=1 || genome.size()<static_cast<size_t>(ruleCount()))return 1e+8;
 
-    if(pgenome.size()!=genome.size()/(nclass-1))
+    if(pgenome.size()!=genome.size()/ruleCount())
     {
-        pgenome.resize(genome.size()/(nclass-1));
+        pgenome.resize(genome.size()/ruleCount());
     }
 
     if(outy.size()!=testy.size())
@@ -543,11 +639,11 @@ double ClassProgram::getClassError(vector<int> &genome)
         outy[i]=NAN_CLASS;
     }
 
-    for(int i=0;i<nclass-1;i++)
+    for(int i=0;i<ruleCount();i++)
     {
         for(unsigned int j=0;j<pgenome.size();j++)
         {
-            pgenome[j]=genome[i*genome.size()/(nclass-1)+j];
+            pgenome[j]=genome[i*genome.size()/ruleCount()+j];
         }
 
         int redo=0;
@@ -557,6 +653,8 @@ double ClassProgram::getClassError(vector<int> &genome)
         pstring[i]=s;
     }
 
+    if(ruleMode != "sequential") { if(!competitivePredict(testx,outy)) return 1e+8; }
+    else {
     for(int j=0;j<nclass-1;j++)
     {
         program->Parse(pstring[j]);
@@ -580,6 +678,8 @@ double ClassProgram::getClassError(vector<int> &genome)
                 outy[i]=vclass[j];
             }
         }
+    }
+
     }
 
     vector<int> fail;
@@ -704,11 +804,11 @@ void ClassProgram::updateBalancedSampling(int generation)
 
 double ClassProgram::fitness(vector<int> &genome)
 {
-    if(nclass<=1) return 1e+8;
+    if(nclass<=1 || genome.size()<static_cast<size_t>(ruleCount())) return 1e+8;
 
     outy.resize(trainy.size());
 
-    pgenome.resize(genome.size()/(nclass-1));
+    pgenome.resize(genome.size()/ruleCount());
 
     double value=0.0;
 
@@ -718,11 +818,11 @@ double ClassProgram::fitness(vector<int> &genome)
     }
 
     extern int wrapping;
-    for(int i=0;i<nclass-1;i++)
+    for(int i=0;i<ruleCount();i++)
     {
         for(unsigned int j=0;j<pgenome.size();j++)
         {
-            pgenome[j]=genome[i*genome.size()/(nclass-1)+j];
+            pgenome[j]=genome[i*genome.size()/ruleCount()+j];
         }
 
         int redo=0;
@@ -732,6 +832,8 @@ double ClassProgram::fitness(vector<int> &genome)
         pstring[i]=s;
     }
 
+    if(ruleMode != "sequential") { if(!competitivePredict(trainx,outy)) return 1e+8; }
+    else {
     for(int j=0;j<nclass-1;j++)
     {
         int d =program->Parse(pstring[j]);
@@ -761,6 +863,8 @@ double ClassProgram::fitness(vector<int> &genome)
                 outy[i]=vclass[j];
             }
         }
+    }
+
     }
 
     vector<int> fail;
@@ -958,10 +1062,10 @@ double ClassProgram::fitness(vector<int> &genome)
 
 void ClassProgram::getErrorPerClass(vector<int> &genome,vector<double> &x)
 {
-    if(nclass<=1)return;
+    if(nclass<=1 || genome.size()<static_cast<size_t>(ruleCount()))return;
 
     outy.resize(trainy.size());
-    pgenome.resize(genome.size()/(nclass-1));
+    pgenome.resize(genome.size()/ruleCount());
     x.resize(nclass);
     for(int i=0;i<nclass;i++)x[i]=100.0;
     for(unsigned int i=0;i<outy.size();i++)
@@ -971,11 +1075,11 @@ void ClassProgram::getErrorPerClass(vector<int> &genome,vector<double> &x)
 
     extern int wrapping;
 
-    for(int i=0;i<nclass-1;i++)
+    for(int i=0;i<ruleCount();i++)
     {
         for(unsigned int j=0;j<pgenome.size();j++)
         {
-            pgenome[j]=genome[i*genome.size()/(nclass-1)+j];
+            pgenome[j]=genome[i*genome.size()/ruleCount()+j];
         }
 
         int redo=0;
@@ -986,6 +1090,8 @@ void ClassProgram::getErrorPerClass(vector<int> &genome,vector<double> &x)
         pstring[i]=s;
     }
 
+    if(ruleMode != "sequential") { if(!competitivePredict(trainx,outy)) return; }
+    else {
     for(int j=0;j<nclass-1;j++)
     {
         int d =program->Parse(pstring[j]);
@@ -1015,6 +1121,8 @@ void ClassProgram::getErrorPerClass(vector<int> &genome,vector<double> &x)
                 outy[i]=vclass[j];
             }
         }
+    }
+
     }
 
     vector<int> fail;

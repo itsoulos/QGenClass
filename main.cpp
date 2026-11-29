@@ -71,6 +71,8 @@ void 	printConfusionMatrix(vector<int> &genome,vector<double> &precision,vector<
 
 void setParams()
 {
+    QStringList ruleModes; ruleModes << "sequential" << "competitive" << "competitive_f1" << "full_competitive" << "full_competitive_f1";
+    mainParams.addParam(Parameter("rule_mode",ruleModes[0],ruleModes,"Rule decision mode"));
     QStringList fcModes; fcModes << "standard" << "feature_construction";
     mainParams.addParam(Parameter("mode",fcModes[0],fcModes,"Classifier mode"));
     QStringList fcMethods; fcMethods << "standard" << "gini" << "gini_continuous" << "gini_hybrid";
@@ -90,7 +92,7 @@ void setParams()
     QStringList mutationMethods;
     mutationMethods << "standard" << "active" << "targeted" << "active_equal" << "targeted_equal" << "gradient" << "adam" << "semantic_adam" << "entropy" << "differential";
     mainParams.addParam(Parameter("pop_mutationmethod", mutationMethods[0], mutationMethods, "Mutation operator"));
-    mainParams.addParam(Parameter("pop_size",200,10,500,"The size of chromosomes"));
+    mainParams.addParam(Parameter("pop_size",200,10,5000,"The size of chromosomes"));
     mainParams.addParam(Parameter("guided_steps",2,1,100,"Guided optimization steps"));
     mainParams.addParam(Parameter("guided_codons",4,1,500,"Codons sampled per step"));
     mainParams.addParam(Parameter("guided_budget",16,1,10000,"Maximum fitness evaluations per guided chromosome"));
@@ -321,6 +323,7 @@ void run()
         }
     }
     program = new ClassProgram(trainSet,testSet);
+    program->setRuleMode(mainParams.getParam("rule_mode").getValue().toStdString());
     pop=new Population(
                 mainParams.getParam("pop_count").getValue().toInt(),
                 mainParams.getParam("pop_size").getValue().toInt(),
@@ -591,6 +594,8 @@ void run()
            -program->getClassError(genome),
            avg_precision,avg_recall,avg_f1score);
     }
+    genome=pop->getBestGenome();
+    program->reportDiagnostics(genome);
 }
 
 int main(int argc, char *argv[])

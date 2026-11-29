@@ -27,6 +27,7 @@ QGenClass parameters:
   --train-format               default data  (QGenClass: --train_format)
   --test-format                default data  (QGenClass: --test_format)
   --chromosomes                default 500  (QGenClass: --pop_count)
+  --rule-mode                  sequential|competitive|competitive_f1|full_competitive|full_competitive_f1
   --length                     default 200  (QGenClass: --pop_size)
   --generations                default 2000  (QGenClass: --pop_gens)
   --selection-rate             default 0.1  (QGenClass: --pop_srate)
@@ -80,6 +81,7 @@ data_dir="$HOME/Desktop/ERGASIES/FeatureConstruction2/datasets/tenfolding"
 dataset=; train=; test=; folds=1; runs=1; seed=1; results_dir=results; summary_file=
 declare -A config=()
 config[mode]='standard'
+config[rule_mode]='sequential'
 config[features]='5'
 config[fc_method]='standard'
 config[fc_thresholds]='5'
@@ -134,6 +136,8 @@ config[pythonoutput_file]='classifier.py'
 
 declare -A options=()
 options[mode]=mode
+options[rule-mode]=rule_mode
+options[rule_mode]=rule_mode
 options[features]=features
 options[fc-method]=fc_method
 options[fc-thresholds]=fc_thresholds
@@ -306,6 +310,7 @@ for ((run=0;run<runs;run++)); do
     /\*\* CONFUSION MATRIX \*\*/ { matrix=1; print; fflush(); next }
     matrix && /^[[:space:]]*[0-9]+([[:space:]]+[0-9]+)*[[:space:]]*$/ { print; fflush(); next }
     matrix { matrix=0 }
+    /^DIAG_/ { print; fflush(); next }
     /CLASS_ERROR:.*PRECISION:.*RECALL:.*F1SCORE:/ { print; fflush(); next }
     /^(TEST REPORT=>|CLASS\[|QGenClass failed|Error:|ERROR:|Segmentation fault|Killed)/ { print; fflush(); next }
   ' | tee "$logfile"

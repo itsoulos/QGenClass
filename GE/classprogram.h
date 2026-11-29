@@ -77,6 +77,10 @@ private:
     double class_percent =1.0;
     double average_percent =0.0;
     double squared_percent =0.0;
+    string ruleMode = "sequential";
+    bool fullCompetitive() const { return ruleMode == "full_competitive" || ruleMode == "full_competitive_f1"; }
+    int ruleCount() const { return fullCompetitive() ? nclass : nclass-1; }
+    bool competitivePredict(Matrix &x, Data &pred, vector<double> *scoresOut = nullptr, int *defaultOut = nullptr, size_t *fallbackOut = nullptr);
     bool quietTestReport = false;
 
     Data realCached;
@@ -95,6 +99,7 @@ public:
     // ========================================================
 
     void setFitnessMode(int m);
+    void setRuleMode(const string &mode) { ruleMode = mode; }
     void configureBalancedSampling(int interval,int ratio,int minorityN,unsigned seed);
     void updateBalancedSampling(int generation);
     void setSamplingLambda(double lambda);
@@ -166,6 +171,7 @@ public:
 
     virtual double fitness(vector<int> &genome);
     double getClassError(vector<int> &genome);
+    void reportDiagnostics(vector<int> &genome);
 
     // ========================================================
     // OUTPUTS
