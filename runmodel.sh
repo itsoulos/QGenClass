@@ -330,11 +330,15 @@ for ((run=0;run<runs;run++)); do
     }
     END {print result}
   ' "$logfile")
+  if grep -q "^DIAG_INVALID final_test" "$logfile"; then echo "Invalid final evaluation: $logfile" >&2; exit 1; fi
   if [[ -z $metrics ]]; then
     echo "Missing CLASS_ERROR/PRECISION/RECALL/F1SCORE in $logfile" >&2
     exit 1
   fi
   read -r class_error precision recall f1score <<< "$metrics"
+  if ! LC_ALL=C awk -v e="$class_error" -v p="$precision" -v r="$recall" -v f="$f1score" 'BEGIN { n="^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$"; exit !(e~n && p~n && r~n && f~n && e>=0 && e<=100 && p>=0 && p<=1 && r>=0 && r<=1 && f>=0 && f<=1) }'; then
+    echo "Invalid metrics; preserved log: $logfile" >&2; exit 1
+  fi
   accuracy=$(awk -v e="$class_error" 'BEGIN {printf "%.10f",100-e}')
   printf '%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$fold" "$((run+1))" "$current_seed" "$class_error" "$accuracy" \

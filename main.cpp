@@ -21,17 +21,20 @@ Population *pop      =NULL;
 ParameterList mainParams;
 
 
-void 	printConfusionMatrix(vector<int> &genome,vector<double> &precision,vector<double> &recall)
+double 	printConfusionMatrix(vector<int> &genome,vector<double> &precision,vector<double> &recall)
 {
     int i,j;
     vector<double> T;
     vector<double> O;
     // getOutputs() reads cached outy. Validation scoring overwrites that cache.
     // Recompute the TEST predictions for this exact genome before reading it.
-    program->getClassError(genome);
+    const double error = -program->getClassError(genome);
+    if(!std::isfinite(error) || error<0 || error>100) return -1;
     program->getOutputs(testSet,T,O);
     int N=T.size();
     int nclass=program->getClass();
+    if(N==0 || O.size()!=T.size()) return -1;
+    for(int k=0;k<N;++k) if(!std::isfinite(T[k]) || !std::isfinite(O[k]) || T[k]<0 || T[k]>=nclass || O[k]<0 || O[k]>=nclass) return -1;
     int **CM;
     printf("** CONFUSION MATRIX ** Number of classes: %d\n",nclass);
     CM=new int*[nclass];
@@ -67,6 +70,7 @@ void 	printConfusionMatrix(vector<int> &genome,vector<double> &precision,vector<
         delete[] CM[i];
     }
     delete[] CM;
+    return error;
 }
 
 void setParams()
@@ -571,7 +575,8 @@ void run()
     }
     vector<double> precision;
     vector<double> recall;
-    printConfusionMatrix(genome,precision,recall);
+    const double finalError=printConfusionMatrix(genome,precision,recall);
+    if(finalError<0) { printf("DIAG_INVALID final_test\n"); return; }
     // Macro metrics over the fixed class set defined by training data.
     // Undefined per-class precision/recall is treated as zero.
     double avg_precision = 0.0, avg_recall = 0.0, avg_f1score = 0.0;
@@ -591,7 +596,7 @@ void run()
         avg_f1score/=nclass;
     }
     printf("CLASS_ERROR: %15.10lf PRECISION: %15.10lf RECALL: %15.10lf F1SCORE: %15.10lf\n",
-           -program->getClassError(genome),
+           finalError,
            avg_precision,avg_recall,avg_f1score);
     }
     genome=pop->getBestGenome();

@@ -112,7 +112,7 @@ int ClassProgram::getDimension() const
 // ============================================================
 
 // Fit rule scores on training data only, then resolve all matching rules.
-bool ClassProgram::competitivePredict(Matrix &x, Data &pred, vector<double> *scoresOut, int *defaultOut, size_t *fallbackOut)
+bool ClassProgram::competitivePredict(Matrix &x, Data &pred, vector<double> *scoresOut, int *defaultOut, size_t *fallbackOut, size_t *numericErrors, bool tolerateErrors)
 {
     vector<double> best(x.size(), -1.0), scores(ruleCount(), 0.0);
     vector<int> positives(nclass,0);
@@ -135,7 +135,7 @@ bool ClassProgram::competitivePredict(Matrix &x, Data &pred, vector<double> *sco
         for(size_t i=0;i<x.size();++i) {
             bool hit;
             if(training) hit=match[i];
-            else { double v=program->Eval(x[i].data()); if(program->EvalError() || !std::isfinite(v)) return false; hit=fabs(v-1.0)<1e-5; }
+            else { double v=program->Eval(x[i].data()); if(program->EvalError() || !std::isfinite(v)) { if(!tolerateErrors) return false; if(numericErrors) ++*numericErrors; continue; } hit=fabs(v-1.0)<1e-5; }
             if(hit && score>best[i]) { best[i]=score; pred[i]=vclass[j]; }
         }
     }
@@ -593,21 +593,23 @@ void ClassProgram::reportDiagnostics(vector<int> &genome)
         Matrix x=ds->getAllXpoint(); Data y=ds->getAllYPoints();
         if(y.empty()) return;
         vector<int> pred(y.size(),nclass-1), covered(nclass,0), correct(nclass,0);
-        size_t fallbackCount=0;
+        size_t fallbackCount=0, numericErrors=0;
+        const bool isTest = ds == testSet;
         if(ruleMode != "sequential") {
             Data predictions;
-            if(!competitivePredict(x,predictions,nullptr,nullptr,&fallbackCount)) { printf("DIAG_INVALID competitive\n"); return; }
+            if(!competitivePredict(x,predictions,nullptr,nullptr,&fallbackCount,&numericErrors,isTest)) { printf("DIAG_INVALID competitive\n"); return; }
             for(size_t i=0;i<y.size();++i) pred[i]=static_cast<int>(predictions[i]);
         } else {
         for(int j=0;j<nclass-1;++j) {
             if(!program->Parse(pstring[j])) { printf("DIAG_INVALID split=%s parse\n",split); return; }
             for(size_t i=0;i<y.size();++i) if(pred[i]==nclass-1) {
                 double v=program->Eval(x[i].data());
-                if(program->EvalError() || !std::isfinite(v)) { printf("DIAG_INVALID split=%s eval\n",split); return; }
+                if(program->EvalError() || !std::isfinite(v)) { if(!isTest) { printf("DIAG_INVALID split=%s eval\n",split); return; } ++numericErrors; continue; }
                 if(fabs(v-1.0)<1e-5) pred[i]=j;
             }
         }
         }
+        printf("DIAG_NUMERIC_ERRORS split=%s count=%zu\n",split,numericErrors);
         size_t errors=0;
         for(size_t i=0;i<y.size();++i) { int j=pred[i]; ++covered[j]; if(findMapper(y[i])==j) ++correct[j]; else ++errors; }
         printf("DIAG_SUMMARY split=%s error=%.10f default_percent=%.10f n=%zu\n",split,100.0*errors/y.size(),100.0*(ruleMode=="sequential" ? covered.back() : fallbackCount)/y.size(),y.size());
@@ -653,11 +655,11 @@ double ClassProgram::getClassError(vector<int> &genome)
         pstring[i]=s;
     }
 
-    if(ruleMode != "sequential") { if(!competitivePredict(testx,outy)) return 1e+8; }
+    if(ruleMode != "sequential") { if(!competitivePredict(testx,outy,nullptr,nullptr,nullptr,nullptr,!quietTestReport)) return 1e+8; }
     else {
     for(int j=0;j<nclass-1;j++)
     {
-        program->Parse(pstring[j]);
+        if(!program->Parse(pstring[j])) return 1e+8;
 
         for(unsigned int i=0;i<testy.size();i++)
         {
@@ -668,9 +670,10 @@ double ClassProgram::getClassError(vector<int> &genome)
 
             double v =program->Eval(testx[i].data());
 
-            if(isnan(v) ||isinf(v))
+            if(program->EvalError() || !std::isfinite(v))
             {
-                return 1e+8;
+                if(quietTestReport) return 1e+8;
+                continue;
             }
 
             if(fabs(v-1.0)<1e-5)
@@ -695,6 +698,7 @@ double ClassProgram::getClassError(vector<int> &genome)
             outy[i]=vclass[nclass-1];
         }
         int actual =findMapper(testy[i]);
+        if(actual<0 || actual>=nclass) return 1e+8;
         value +=(fabs(actual-outy[i])>1e-5);
 
         if(actual>=0 &&actual<nclass)
@@ -728,7 +732,7 @@ double ClassProgram::getClassError(vector<int> &genome)
         return 1e+8;
     }
 
-    if(testy.empty()) return 0.0;
+    if(testy.empty()) return 1e+8;
 
     return -value*100.0/testy.size();
 }

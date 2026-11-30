@@ -80,7 +80,7 @@ private:
     string ruleMode = "sequential";
     bool fullCompetitive() const { return ruleMode == "full_competitive" || ruleMode == "full_competitive_f1"; }
     int ruleCount() const { return fullCompetitive() ? nclass : nclass-1; }
-    bool competitivePredict(Matrix &x, Data &pred, vector<double> *scoresOut = nullptr, int *defaultOut = nullptr, size_t *fallbackOut = nullptr);
+    bool competitivePredict(Matrix &x, Data &pred, vector<double> *scoresOut = nullptr, int *defaultOut = nullptr, size_t *fallbackOut = nullptr, size_t *numericErrors = nullptr, bool tolerateErrors = false);
     bool quietTestReport = false;
 
     Data realCached;
