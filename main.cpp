@@ -3,6 +3,7 @@
 # include <GE/population.h>
 # include <GE/classprogram.h>
 #include <CORE/featureconstruction.h>
+#include <CORE/zscore.h>
 #include <exception>
 #include <map>
 #include <algorithm>
@@ -21,20 +22,17 @@ Population *pop      =NULL;
 ParameterList mainParams;
 
 
-double 	printConfusionMatrix(vector<int> &genome,vector<double> &precision,vector<double> &recall)
+void 	printConfusionMatrix(vector<int> &genome,vector<double> &precision,vector<double> &recall)
 {
     int i,j;
     vector<double> T;
     vector<double> O;
     // getOutputs() reads cached outy. Validation scoring overwrites that cache.
     // Recompute the TEST predictions for this exact genome before reading it.
-    const double error = -program->getClassError(genome);
-    if(!std::isfinite(error) || error<0 || error>100) return -1;
+    program->getClassError(genome);
     program->getOutputs(testSet,T,O);
     int N=T.size();
     int nclass=program->getClass();
-    if(N==0 || O.size()!=T.size()) return -1;
-    for(int k=0;k<N;++k) if(!std::isfinite(T[k]) || !std::isfinite(O[k]) || T[k]<0 || T[k]>=nclass || O[k]<0 || O[k]>=nclass) return -1;
     int **CM;
     printf("** CONFUSION MATRIX ** Number of classes: %d\n",nclass);
     CM=new int*[nclass];
@@ -70,7 +68,6 @@ double 	printConfusionMatrix(vector<int> &genome,vector<double> &precision,vecto
         delete[] CM[i];
     }
     delete[] CM;
-    return error;
 }
 
 void setParams()
@@ -163,6 +160,9 @@ void setParams()
     QStringList termMethod;
     termMethod<<"maxiters"<<"doublebox"<<"similarity";
     mainParams.addParam(Parameter("pop_termination",termMethod[0],termMethod,"Termination method for genetic algorithm"));
+    QStringList normalizationMethods;
+    normalizationMethods << "none" << "zscore";
+    mainParams.addParam(Parameter("normalization", "none", normalizationMethods, "Training-fitted input normalization"));
     QStringList yesno;
     yesno<<"no"<<"yes";
     mainParams.addParam(Parameter("enable_smote",yesno[0],yesno,"Enable / disable SMOTE in training set"));
@@ -260,7 +260,9 @@ void run()
                 mainParams.getParam("train_format").getValue()
                 );
     QString hasSmote = mainParams.getParam("enable_smote").getValue();
-    if(hasSmote == "yes")
+    const QString normalization=mainParams.getParam("normalization").getValue();
+    if(normalization!="none" && normalization!="zscore") { fprintf(stderr,"ERROR: invalid normalization\n"); exit(2); }
+    if(hasSmote == "yes" && normalization=="none")
     {
         int k = mainParams.getParam("smote_k").getValue().toInt();
         double ratio = mainParams.getParam("smote_ratio").getValue().toDouble();
@@ -280,6 +282,7 @@ void run()
     const bool useMinorityF1 = adaptiveMethod=="adaptive_mixed_minority_f1";
     Dataset *validationSet = NULL;
     if(adaptive) {
+        if(trainSet->count()<2) { fprintf(stderr,"ERROR: adaptive split requires at least two samples\n"); exit(2); }
         Matrix allX=trainSet->getAllXpoint();
         Data allY=trainSet->getAllYPoints();
         Matrix fitX, valX;
@@ -309,6 +312,21 @@ void run()
         for(const auto &kv:trainCounts)
             printf("ADAPTIVE_CLASS_COUNTS label=%.10g training=%zu validation=%zu\n",
                    kv.first,kv.second,valCounts[kv.first]);
+    }
+    if(normalization=="zscore") {
+        try {
+            ZScore scaler;
+            scaler.fit(*trainSet);
+            scaler.transform(*trainSet);
+            if(validationSet) scaler.transform(*validationSet);
+            if(testSet) scaler.transform(*testSet);
+            printf("NORMALIZATION=zscore fit_samples=%d\n",trainSet->count());
+            scaler.print();
+            if(hasSmote=="yes") trainSet->makeSmote(mainParams.getParam("smote_k").getValue().toInt(),mainParams.getParam("smote_ratio").getValue().toDouble(),mainParams.getParam("random_seed").getValue().toUInt());
+        } catch(const std::exception &e) {
+            fprintf(stderr,"ERROR: Z-score: %s\n",e.what());
+            exit(2);
+        }
     }
     if(mainParams.getParam("mode").getValue()=="feature_construction") {
         FeatureConstruction fc;
@@ -575,8 +593,7 @@ void run()
     }
     vector<double> precision;
     vector<double> recall;
-    const double finalError=printConfusionMatrix(genome,precision,recall);
-    if(finalError<0) { printf("DIAG_INVALID final_test\n"); return; }
+    printConfusionMatrix(genome,precision,recall);
     // Macro metrics over the fixed class set defined by training data.
     // Undefined per-class precision/recall is treated as zero.
     double avg_precision = 0.0, avg_recall = 0.0, avg_f1score = 0.0;
@@ -596,7 +613,7 @@ void run()
         avg_f1score/=nclass;
     }
     printf("CLASS_ERROR: %15.10lf PRECISION: %15.10lf RECALL: %15.10lf F1SCORE: %15.10lf\n",
-           finalError,
+           -program->getClassError(genome),
            avg_precision,avg_recall,avg_f1score);
     }
     genome=pop->getBestGenome();

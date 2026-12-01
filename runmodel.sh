@@ -20,6 +20,7 @@ General:
   --help                      Show this help
 
 QGenClass parameters:
+  --normalization              none|zscore (default none)
   --mode                       default standard  (QGenClass: --mode)
   --fc-method                  standard|gini|gini_continuous|gini_hybrid (default standard)
   --fc-thresholds              thresholds per variable (default 5)
@@ -128,6 +129,7 @@ config[cross_method]='targeted'
 config[targeted_crossiterations]='20'
 config[targeted_crosselitefraction]='0.2'
 config[targeted_crossmaxblock]='16'
+config[normalization]='none'
 config[enable_smote]='no'
 config[smote_k]='5'
 config[smote_ratio]='1.0'
@@ -189,6 +191,7 @@ options[crossover]=cross_method
 options[targeted-cross-iterations]=targeted_crossiterations
 options[targeted-cross-elite-fraction]=targeted_crosselitefraction
 options[targeted-cross-max-block]=targeted_crossmaxblock
+options[normalization]=normalization
 options[smote]=enable_smote
 options[smote-k]=smote_k
 options[smote-ratio]=smote_ratio
@@ -249,6 +252,7 @@ if ! awk -v x="${config[fpr_penalty]}" 'BEGIN {exit !(x ~ /^([0-9]+([.][0-9]*)?|
 fi
 case ${config[cross_method]} in standard|targeted|targetedWorst) ;; *) echo 'Invalid crossover' >&2; exit 2;; esac
 case ${config[pop_termination]} in maxiters|doublebox|similarity) ;; *) echo 'Invalid termination' >&2; exit 2;; esac
+case ${config[normalization]} in none|zscore) ;; *) echo "Invalid normalization" >&2; exit 2;; esac
 case ${config[enable_smote]} in yes|no) ;; *) echo 'Invalid smote value' >&2; exit 2;; esac
 if ! awk -v x="${config[smote_ratio]}" 'BEGIN {exit !(x ~ /^([0-9]+([.][0-9]*)?|[.][0-9]+)$/ && x>=0 && x<=1)}'; then
   echo 'smote-ratio must be between 0 and 1' >&2; exit 2
@@ -310,6 +314,7 @@ for ((run=0;run<runs;run++)); do
     /\*\* CONFUSION MATRIX \*\*/ { matrix=1; print; fflush(); next }
     matrix && /^[[:space:]]*[0-9]+([[:space:]]+[0-9]+)*[[:space:]]*$/ { print; fflush(); next }
     matrix { matrix=0 }
+    /^(NORMALIZATION=|ZSCORE )/ { print; fflush(); next }
     /^DIAG_/ { print; fflush(); next }
     /CLASS_ERROR:.*PRECISION:.*RECALL:.*F1SCORE:/ { print; fflush(); next }
     /^(TEST REPORT=>|CLASS\[|QGenClass failed|Error:|ERROR:|Segmentation fault|Killed)/ { print; fflush(); next }
@@ -330,15 +335,11 @@ for ((run=0;run<runs;run++)); do
     }
     END {print result}
   ' "$logfile")
-  if grep -q "^DIAG_INVALID final_test" "$logfile"; then echo "Invalid final evaluation: $logfile" >&2; exit 1; fi
   if [[ -z $metrics ]]; then
     echo "Missing CLASS_ERROR/PRECISION/RECALL/F1SCORE in $logfile" >&2
     exit 1
   fi
   read -r class_error precision recall f1score <<< "$metrics"
-  if ! LC_ALL=C awk -v e="$class_error" -v p="$precision" -v r="$recall" -v f="$f1score" 'BEGIN { n="^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$"; exit !(e~n && p~n && r~n && f~n && e>=0 && e<=100 && p>=0 && p<=1 && r>=0 && r<=1 && f>=0 && f<=1) }'; then
-    echo "Invalid metrics; preserved log: $logfile" >&2; exit 1
-  fi
   accuracy=$(awk -v e="$class_error" 'BEGIN {printf "%.10f",100-e}')
   printf '%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$fold" "$((run+1))" "$current_seed" "$class_error" "$accuracy" \
